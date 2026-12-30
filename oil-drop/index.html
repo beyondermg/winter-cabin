@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Капля нефти</title>
+<meta name="claude:search" content="Физико-химическая игра-головоломка на русском: капля нефти летит по стеклянным трубкам от стены до стены. Игрок смахивает или жмёт стрелки, замораживает, плавит и испаряет каплю, чтобы пройти гидратную пробку, пламя, сетку, воду и ректификационную колонну до двигателя. Тёмный бирюзовый фон, светящиеся трубки, графики и формулы. Oil drop puzzle, chemistry game, лабиринт.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&family=STIX+Two+Text:ital@0;1&display=swap">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#14282f;color:#e6f5f4;color-scheme:dark;font:17px/1.45 Jost,"Century Gothic",sans-serif;overscroll-behavior:none}
+#game{position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+#game canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#drop{pointer-events:none}
+.hud{position:fixed;top:12px;left:14px;right:14px;display:flex;align-items:center;gap:8px;pointer-events:none;text-shadow:0 1px 8px #0b1a20}
+#state{flex:1;font-weight:500;font-size:18px}
+button{font:500 16px Jost,"Century Gothic",sans-serif;color:#e6f5f4;background:#10242bcc;border:1px solid #8fb3b466;border-radius:22px;min-height:44px;padding:0 18px;cursor:pointer;pointer-events:auto}
+button:hover{background:#28464e}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#say{position:fixed;left:50%;bottom:max(26px,env(safe-area-inset-bottom));translate:-50% 0;width:max-content;max-width:min(92vw,520px);padding:12px 20px;border-radius:16px;background:#0d1e25e6;text-align:center;text-wrap:balance;transition:opacity .3s;pointer-events:none}
+#say.off{opacity:0}
+#card{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding:max(74px,11vh) 20px 0;text-align:center;pointer-events:none;background:linear-gradient(#0d1e25f2,#0d1e25b0 42%,#0d1e2500 60%);transition:opacity .5s}
+#card.off{opacity:0;visibility:hidden}
+#card h1{font:400 clamp(42px,10vw,68px)/1.05 "STIX Two Text",Georgia,serif;margin:0 0 12px}
+#card p{margin:0 0 18px;max-width:29em;text-wrap:balance}
+#go{background:#e6f5f4;color:#10242b;border:0;padding:0 28px;font-size:18px}
+#go:hover{background:#fff}
+</style>
+</head>
+<body>
+<div id="game" role="application" aria-label="Поле игры. Управление стрелками или свайпами"><canvas id="bg"></canvas><canvas id="mid"></canvas><canvas id="drop"></canvas></div>
+<div class="hud"><span id="state" aria-live="polite"></span><button id="snd" aria-pressed="true">Звук: да</button><button id="again">Сначала</button></div>
+<div id="say" class="off" role="status"></div>
+<div id="card"><h1 id="ttl">Капля нефти</h1><p id="txt">Проведите каплю из скважины в двигатель. Холод делает её твёрдой, жар плавит, а потом превращает в пар. Смахивайте или жмите стрелки.</p><button id="go">Играть</button></div>
+<script>
+{
+const $=i=>document.getElementById(i), {sin,cos,PI,min,max,abs,hypot,exp,random,floor,round}=Math;
+const clamp=(v,a,b)=>max(a,min(b,v)), mix=(a,b,t)=>a+(b-a)*t, R=(a,b)=>a+random()*(b-a);
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- Мир: клетки, y растёт вверх ---------- */
+const SEG=[[0,0,0,4],[0,4,3,4],[3,4,3,9],[1,6,3,6],[0,9,3,9],[0,9,0,14],[0,14,6,14],[3,12,3,14],[6,14,6,20],[6,20,10,20],
+ [10,20,10,26],[10,26,12,26],[6,26,10,26],[6,26,6,32],[6,32,9,32],[9,32,9,40],[7,34,9,34],[7,38,9,38],[7,40,9,40],[9,36,13,36],
+ [13,36,13,42],[10,42,13,42],[10,42,10,48]];
+const COLD=1,HEAT=2,FIRE=3;
+const ZONES=[[1,6,COLD],[1,9,HEAT],[3,12,COLD],[5,14,FIRE],[6,16,HEAT],[10,22,HEAT],[12,26,COLD],[8,26,FIRE],[6,26,HEAT],[8,32,HEAT],[10,44,COLD]];
+const WATER=[6,26.5,31.35]; // x, низ, верх
+// Преграды стоят на границах между клетками
+const mkGates=()=>[
+ {k:'hydrate',x:3,y:7.5,open:0},{k:'wax',x:0,y:12.5,open:0},{k:'rack',x:7.5,y:20,open:0},
+ {k:'mesh',x:10,y:23.5},{k:'film',x:6,y:26.5}];
+const CHECK=['0,0','3,9','0,14','6,14','10,20','10,26','6,32','13,36','10,42'];
+const ROOMS=[
+ {x:0,y:2,t:'Вязкость нефти',xl:'температура',f:u=>.08+.86*exp(-3.6*u),n:[['густая',.22,.74],['текучая',.66,.3]]},
+ {x:0,y:11,t:'Растворимость парафина',xl:'температура',f:u=>.05+.85*u**2.6,n:[['в нефти',.45,.5]]},
+ {x:6,y:18,t:'Ток в цепи',xl:'время',f:u=>u<.5?.8:.8*exp(-(u-.5)*22),n:[['рассол',.2,.55],['нефть',.72,.22]]},
+ {x:11,y:36,t:'Кипение алканов, °C',xl:'атомов C в молекуле',f:u=>{const c=8+12*u,T=[[8,126],[12,216],[16,287],[20,343]];let i=0;while(i<2&&c>T[i+1][0])i++;const a=T[i],b=T[i+1];return (a[1]+(b[1]-a[1])*(c-a[0])/(b[0]-a[0]))/400},n:[['C_16: 287°',.5,.42]],dot:[2/3,287/400],xt:['8','12','16','20']},
+ {x:10,y:46,t:'Давление в цилиндре',xl:'ход поршня',f:u=>.08+.3*u*(u<.55)+(u>=.45?.8*exp(-(((u-.55)/(u<.55?.05:.18))**2)):0),n:[['искра',.24,.72]]}];
+const RW=2.4,RH=1.5;
+const FORM={
+ cold:{x:1.25,y:7.6,w:2.3,s:'C_25H_52(ж) → C_25H_52(тв)'},
+ hydrate:{x:4.85,y:8,w:2.3,s:'CH_4·nH_2O → CH_4 + nH_2O'},
+ wax:{x:1.2,y:15.25,w:2.6,s:'подобное в подобном',i:1},
+ fire:{x:4.2,y:15.25,w:2.5,s:'C_xH_y + O_2 → CO_2 + H_2O'},
+ volt:{x:5.95,y:22.1,w:1.35,s:'R → ∞,  I → 0',i:1},
+ gas:{x:12,y:22.6,w:2.3,s:'C_xH_y(ж) → C_xH_y(г)'},
+ flash:{x:8,y:27.35,w:1.9,s:'T < T_{вспышки}',i:1},
+ water:{x:4.35,y:29.6,w:2.2,s:'ρ_{нефти} < ρ_{воды}',i:1},
+ column:{x:11.2,y:34,w:2.5,s:'C_16H_34,  t_{кип} = 287 °C'},
+ crack:{x:11.1,y:40.7,w:2.6,s:'C_16H_34 → C_8H_18 + C_8H_16'},
+ burn:{x:10,y:51.75,w:3.7,s:'2C_8H_18 + 25O_2 → 16CO_2 + 18H_2O'}};
+const TRAYS=[[7,34,'мазут','> 350 °C'],[7,38,'керосин','150–250 °C'],[7,40,'бензин','40–150 °C']];
+
+const open=new Set();
+for(const[a,b,c,d]of SEG)for(let x=a;x<=c;x++)for(let y=b;y<=d;y++)open.add(x+','+y);
+const isOpen=(x,y)=>open.has(x+','+y);
+
+/* ---------- Поле расстояний до стенок ---------- */
+const X0=-4,Y0=-4,WW=22,WH=60,RES=12;
+const boxes=SEG.map(([a,b,c,d])=>[(a+c)/2,(b+d)/2,(c-a)/2+.5,(d-b)/2+.5,.12]);
+for(const r of ROOMS)boxes.push([r.x,r.y,RW/2,RH/2,.22]);
+boxes.push([10,48.5,.72,1,.12],[7.47,21.2,.17,1.3,.15]);
+const circ=[[7.98,21.3,.48],[8.72,21.95,.76],[8.72,23,.46],[10,50.45,.95]];
+function dist(x,y){
+ let d=9;
+ const add=e=>{const h=max(.13-abs(d-e),0)/.13;d=min(d,e)-h*h*.13*.25};
+ for(const[cx,cy,w,h,r]of boxes){const qx=abs(x-cx)-w+r,qy=abs(y-cy)-h+r;if(qx>1.5||qy>1.5){d=min(d,max(qx,qy)-r);continue}
+  add(hypot(max(qx,0),max(qy,0))+min(max(qx,qy),0)-r)}
+ for(const[cx,cy,r]of circ)add(hypot(x-cx,y-cy)-r);
+ return d}
+const SW=WW*RES,SH=WH*RES,sdf=new Float32Array(SW*SH);
+for(let j=0;j<SH;j++)for(let i=0;i<SW;i++)sdf[j*SW+i]=dist(X0+(i+.5)/RES,Y0+(j+.5)/RES);
+const sd=(x,y)=>{const u=clamp((x-X0)*RES-.5,0,SW-2),v=clamp((y-Y0)*RES-.5,0,SH-2),i=floor(u),j=floor(v),k=j*SW+i,a=u-i,b=v-j;
+ return mix(mix(sdf[k],sdf[k+1],a),mix(sdf[k+SW],sdf[k+SW+1],a),b)};
+
+/* ---------- WebGL ---------- */
+const VS=`#version 300 es
+in vec2 p;void main(){gl_Position=vec4(p,0,1);}`;
+const LIB=`#version 300 es
+precision highp float;out vec4 o;uniform vec2 res,cam;uniform float S,t;
+float h1(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+vec2 h2(vec2 p){float n=h1(p);return vec2(n,h1(p+n+3.1));}
+float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h1(i),h1(i+vec2(1,0)),f.x),mix(h1(i+vec2(0,1)),h1(i+1.),f.x),f.y);}
+float fbm(vec2 p){float a=.5,s=0.;for(int i=0;i<4;i++){s+=a*ns(p);p=p*2.03+7.1;a*=.5;}return s;}
+vec2 vor(vec2 p){vec2 g=floor(p),f=fract(p);float a=9.,b=9.;for(int y=-1;y<2;y++)for(int x=-1;x<2;x++){vec2 c=vec2(x,y);float d=length(c+h2(g+c)-f);if(d<a){b=a;a=d;}else if(d<b)b=d;}return vec2(a,b-a);}
+`;
+const FBG=LIB+`uniform sampler2D M;uniform vec3 Z[${ZONES.length}];uniform vec3 W;uniform float flash;
+void main(){vec2 w=(gl_FragCoord.xy-.5*res)/S+cam;
+ vec2 wb=w+(vec2(ns(w*2.6+3.),ns(w*2.6+40.))-.5)*.075;
+ float d=texture(M,(wb-vec2(${X0}.,${Y0}.))/vec2(${WW}.,${WH}.)).r;
+ vec2 sc=gl_FragCoord.xy/res;
+ vec3 rock=mix(vec3(.07,.145,.175),vec3(.17,.29,.31),smoothstep(.25,.8,fbm(w*.35)));
+ rock*=.92+.12*fbm(w*3.);
+ rock+=vec3(.34,.5,.5)*.6*exp(-max(d,0.)*6.5)+vec3(.1,.17,.18)*exp(-max(d,0.)*1.7);
+ float e=clamp(-d/.42,0.,1.);
+ vec3 tub=mix(vec3(.42,.545,.55),vec3(.7,.805,.8),smoothstep(0.,.9,e));
+ tub*=.965+.06*fbm(w*2.);
+ float fi=0.;vec3 fc=vec3(0);
+ for(int i=0;i<${ZONES.length};i++){vec2 q=w-Z[i].xy;if(max(abs(q.x),abs(q.y))>1.1)continue;
+  float r=length(q)+(fbm(q*5.+Z[i].xy)-.5)*.22;
+  if(Z[i].z<1.5){float m=smoothstep(.6,.44,r);vec2 v=vor(q*5.5+Z[i].xy);vec2 v2=vor(q*13.);
+   vec3 c=mix(vec3(.56,.7,.86),vec3(.72,.83,.94),v.x)+vec3(.35)*smoothstep(.09,0.,v.y)*(.6+.4*sin(t*1.3+v.x*9.))+vec3(.16)*smoothstep(.12,0.,v2.y);
+   tub=mix(tub,c,m*.88);}
+  else if(Z[i].z<2.5){float m=smoothstep(.6,.42,r);float g=fbm(vec2(q.x*3.+q.y,q.y*13.-q.x*3.+sin(t*.8)*.3));
+   vec3 c=mix(vec3(.87,.62,.35),vec3(.98,.79,.52),g)+.05*sin(t*2.+q.y*9.);tub=mix(tub,c,m*.93);}
+  else{vec2 f=q+vec2(0,.5);float y=f.y;
+   float sway=(fbm(vec2(q.x*3.,y*2.5-t*2.6))-.5)*.5*y;
+   float body=.42*sqrt(max(0.,1.-y*1.02))*(1.-y*.35)*smoothstep(-.02,.13,y);float fl=body-abs(f.x+sway)*.95-.12*fbm(vec2(q.x*7.,y*5.-t*4.))*y;
+   float m=smoothstep(0.,.07,fl);fi=max(fi,m);
+   fc=mix(vec3(.96,.36,.08),vec3(1.,.9,.55),smoothstep(.03,.2,fl));fc=mix(fc,vec3(.35,.6,.95),smoothstep(.16,.02,y)*.8);
+   tub+=vec3(.4,.2,.03)*exp(-length(q)*3.2);}}
+ if(w.x>W.x-.6&&w.x<W.x+.6&&w.y>W.y){float sf=W.z+.025*sin(w.x*9.+t*2.2)+.015*sin(w.x*17.-t*3.);float m=smoothstep(sf+.01,sf-.01,w.y);
+  vec2 c=vor(w*3.+vec2(sin(t*.4),t*.25));vec3 wc=mix(vec3(.13,.42,.5),vec3(.3,.62,.68),smoothstep(0.,.8,e))+.16*smoothstep(.13,0.,c.y);
+  tub=mix(tub,wc,m*.8);tub+=vec3(.5)*smoothstep(.03,.0,abs(w.y-sf));}
+ tub=mix(tub,fc,fi*.95);
+ float in_=smoothstep(.012,-.012,d);vec3 c=mix(rock,tub,in_);
+ c=mix(c,vec3(.93,1.,.99),smoothstep(.021,.005,abs(d))*(.5+.5*smoothstep(-.4,.7,sin(w.x*1.4+w.y*.9)+.7)));
+ c-=.07*smoothstep(.09,0.,abs(d+.075))*in_;
+ c+=flash*vec3(1.,.75,.4)*exp(-length(w-vec2(10,48.3))*1.1);
+ c*=1.-.38*pow(length(sc-.5)*1.25,2.6);
+ o=vec4(c,1);}`;
+const N=26;
+const FDR=LIB+`uniform vec2 P[${N}];uniform vec2 C;uniform float so,va,li,al;
+void main(){vec2 w=(gl_FragCoord.xy-.5*res)/S+cam;float sg=mix(.105,.17,va),k=1./(sg*sg),f=0.,G=0.;vec2 g=vec2(0),g1=vec2(0);
+ for(int i=0;i<${N};i++){vec2 q=w-P[i];float d=dot(q,q),a=exp(-d*k),b=exp(-d*32.);f+=a;g1+=a*q*k;G+=b;g+=b*q*32.;}
+ float r=length(w-C);
+ if(va>.5){vec2 q=(w-C);float c=fbm(q*7.+vec2(0,-t*.9)),c2=fbm(q*7.+vec2(-.2,.25)+vec2(0,-t*.9));
+  float a=smoothstep(.55,1.9,f*(.45+1.1*c));float l=clamp(.62+(c-c2)*2.6+q.y*.35,0.,1.);
+  vec3 col=mix(mix(vec3(.36,.29,.24),vec3(.72,.5,.2),li),mix(vec3(.93,.88,.8),vec3(1.,.93,.7),li),l);
+  o=vec4(col,1)*a*.93*al*smoothstep(.5,1.,va);return;}
+ if(so>.01){vec2 v=vor((w-C)*8.+5.);f+=(v.x-.45)*.7*so;}
+ float a=smoothstep(.82,1.02,f);if(a<=0.){o=vec4(0);return;}
+ vec2 gr=g/max(G,.5)*.13+g1/max(f,.3)*.028;
+ vec3 n=normalize(vec3(gr,.62));
+ float fr=1.-n.z;float edge=smoothstep(2.3,.85,f);
+ vec3 oil=mix(vec3(.022,.017,.018),vec3(.30,.13,.035),edge*.75+fr*.2);
+ vec3 ir=.5+.5*cos(6.283*(vec3(0.,.33,.67)+n.x*.9+n.y*1.3+fbm((w-C)*4.+t*.15)*1.4));
+ oil+=ir*.3*smoothstep(.12,.5,fr)*(1.-li);
+ vec3 fuel=mix(vec3(.84,.52,.08),vec3(1.,.82,.36),edge+.35*max(0.,-n.y));
+ vec3 col=mix(oil,fuel,li);
+ vec3 L=normalize(vec3(-.45,.75,.6));float sp=pow(max(dot(reflect(-L,n),vec3(0,0,1)),0.),26.);
+ float band=smoothstep(.1,.02,abs(dot(n.xy,normalize(vec2(-.5,.85)))-.5))*smoothstep(.4,.1,abs(dot(n.xy,normalize(vec2(.85,.5)))));
+ vec3 refl=vec3(.75,.93,.97)*(band*.55+smoothstep(.35,1.,-n.y)*.16);
+ if(so>.01){vec2 v=vor((w-C)*8.+5.);float fa=h1(floor(v.x*7.)+vec2(floor(v.x*3.),2.));
+  vec3 wx=mix(vec3(.13,.085,.06),vec3(.36,.25,.17),v.x*.8+fa*.2)*(.65+.8*max(dot(n,L),0.))+vec3(.42,.34,.27)*smoothstep(.09,0.,v.y)*.6;
+  col=mix(col,wx,so*.94);refl*=1.-so*.6;sp*=1.-so*.5;}
+ col+=refl+sp*1.1;o=vec4(col,1)*a*al*(1.-smoothstep(.0,.5,va));}`;
+function mk(id,fs,names,alpha){
+ const cv=$(id),gl=cv.getContext('webgl2',{alpha,antialias:false,premultipliedAlpha:true});if(!gl)return null;
+ const pr=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,fs]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(pr,h)}
+ gl.linkProgram(pr);gl.useProgram(pr);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+ const l=gl.getAttribLocation(pr,'p');gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0);
+ const u={};for(const n of names)u[n]=gl.getUniformLocation(pr,n);return{cv,gl,u}}
+let A,B;
+function initGL(){
+ A=mk('bg',FBG,['res','cam','S','t','M','Z','W','flash'],false);B=mk('drop',FDR,['res','cam','S','t','P','C','so','va','li','al'],true);
+ if(!A||!B)return false;
+ const g=A.gl;g.bindTexture(g.TEXTURE_2D,g.createTexture());g.texImage2D(g.TEXTURE_2D,0,g.R16F,SW,SH,0,g.RED,g.FLOAT,sdf);
+ for(const[k,v]of[[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,v);
+ g.uniform3fv(A.u.Z,ZONES.flat());g.uniform3fv(A.u.W,WATER);B.gl.enable(B.gl.SCISSOR_TEST);return true}
+const glOK=initGL();
+for(const id of['bg','drop']){$(id).addEventListener('webglcontextlost',e=>e.preventDefault());$(id).addEventListener('webglcontextrestored',()=>{initGL();size()})}
+const g2=$('mid').getContext('2d');
+let W=0,H=0,S=100,D=1;
+function size(){W=innerWidth;H=innerHeight;D=min(devicePixelRatio||1,2);S=min(W/4.5,H/6.6,150);
+ $('mid').width=W*D;$('mid').height=H*D;if(!glOK)return;
+ const q=min(D,1.5);A.cv.width=W*q;A.cv.height=H*q;A.q=q;B.cv.width=W*D;B.cv.height=H*D}
+addEventListener('resize',size);size();
+
+/* ---------- Звук ---------- */
+let ac,out,sound=true;
+function audio(){if(ac){if(ac.state=='suspended')ac.resume().catch(()=>{});return}
+ try{ac=new AudioContext();out=ac.createGain();out.gain.value=sound?.5:0;out.connect(ac.destination);
+  for(const[f,v]of[[55,.09],[82.6,.05],[110.4,.035],[164.6,.012]]){const o=ac.createOscillator(),g=ac.createGain(),l=ac.createOscillator(),lg=ac.createGain();o.frequency.value=f;g.gain.value=v;l.frequency.value=R(.05,.13);lg.gain.value=v*.5;l.connect(lg).connect(g.gain);o.connect(g).connect(out);o.start();l.start()}
+ }catch{ac=null}}
+function tone(f,d=.3,v=.15,type='sine',to=f,w=0){if(!ac)return;const T=ac.currentTime+w,o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.setValueAtTime(f,T);o.frequency.exponentialRampToValueAtTime(to,T+d);g.gain.setValueAtTime(0,T);g.gain.linearRampToValueAtTime(v,T+.01);g.gain.exponentialRampToValueAtTime(.0001,T+d);o.connect(g).connect(out);o.start(T);o.stop(T+d)}
+let nb;function noise(d=.3,v=.2,f=800,to=f,type='lowpass'){if(!ac)return;if(!nb){nb=ac.createBuffer(1,ac.sampleRate,ac.sampleRate);const a=nb.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=R(-1,1)}
+ const T=ac.currentTime,s=ac.createBufferSource(),b=ac.createBiquadFilter(),g=ac.createGain();s.buffer=nb;s.loop=true;b.type=type;b.frequency.setValueAtTime(f,T);b.frequency.exponentialRampToValueAtTime(to,T+d);g.gain.setValueAtTime(v,T);g.gain.exponentialRampToValueAtTime(.0001,T+d);s.connect(b).connect(g).connect(out);s.start(T);s.stop(T+d)}
+
+/* ---------- Состояние ---------- */
+const SOLID=0,LIQ=1,GAS=2,KEY='oil-drop-1';
+let gates,G,parts=[],beads=[],trail=[],shown={},T=0,sayT=0,flash=0,shake=0,mode='menu';
+const cam={x:0,y:.8};
+const pts=[...Array(N)].map((_,i)=>{const r=.3*Math.sqrt((i+.5)/N),a=i*2.39996;return{ox:r*cos(a),oy:r*sin(a),x:0,y:0,vx:0,vy:0}});
+const vis={so:0,va:0,li:0,al:1};
+function fresh(){gates=mkGates();G={x:0,y:0,cx:0,cy:0,dx:0,dy:0,v:0,mv:false,q:null,st:LIQ,light:false,wall:[0,-1],dead:0,volt:0,rack:0,win:0,moves:0,lost:0,time:0,cp:{x:0,y:0,st:1,light:false}};
+ shown={};trail=[];parts=[];beads=[];
+ for(let i=0;i<360;i++)beads.push({x:13+R(-.2,.2)+R(-.06,.06),y:R(37.4,39.6),r:R(.022,.034),vx:0,vy:0,c:random()});
+ place()}
+function place(){for(const p of pts){p.x=G.x+p.ox;p.y=G.y+p.oy;p.vx=p.vy=0}vis.al=1}
+function mark(){G.cp={x:G.cx,y:G.cy,st:G.st,light:G.light};save()}
+function save(){try{localStorage.setItem(KEY,JSON.stringify({cp:G.cp,o:gates.map(g=>g.open?1:0),sh:Object.keys(shown),m:G.moves,l:G.lost,t:G.time}))}catch{}}
+function load(){try{const s=JSON.parse(localStorage.getItem(KEY));if(!s||!s.cp||!isOpen(s.cp.x,s.cp.y)||(!s.cp.x&&!s.cp.y))return false;
+ gates.forEach((g,i)=>{if(s.o[i])g.open=1});if(gates[2].open)G.volt=G.rack=1;for(const k of s.sh)if(FORM[k])shown[k]=-9;
+ G.moves=s.m|0;G.lost=s.l|0;G.time=+s.t||0;G.cp=s.cp;back();return true}catch{return false}}
+function back(){const c=G.cp;Object.assign(G,{x:c.x,y:c.y,cx:c.x,cy:c.y,st:c.st,light:c.light,mv:false,q:null,dead:0,wall:null,v:0});
+ vis.so=+(G.st==SOLID);vis.va=+(G.st==GAS);vis.li=+G.light;place();label()}
+function say(s,d=4.5){$('say').textContent=s;$('say').classList.remove('off');sayT=d}
+function show(k){if(!(k in shown))shown[k]=T}
+function label(){$('state').textContent=(G.light?'Бензин: ':'Нефть: ')+(G.light?['твёрдый','жидкий','пар']:['твёрдая','жидкая','пар'])[G.st]}
+const zoneAt=(x,y)=>ZONES.find(z=>z[0]==x&&z[1]==y)?.[2];
+const gateAt=(x,y,dx,dy)=>gates.find(g=>g.x==x+dx/2&&g.y==y+dy/2&&!g.open);
+
+/* ---------- Правила ---------- */
+function blocked(dx,dy,try_){ // можно ли шагнуть из текущей клетки
+ const{cx,cy,st}=G;
+ if(!isOpen(cx+dx,cy+dy))return true;
+ if(cx==WATER[0]&&cy>=27&&cy<=31&&dy<0){if(try_)say('Нефть легче воды: её выталкивает наверх');return true}
+ const g=gateAt(cx,cy,dx,dy);if(!g)return false;
+ if(g.k=='mesh'){if(st==GAS)return false;if(try_)say('Сетка мельче капли. Пройдёт только пар')}
+ else if(g.k=='film'){if(st!=SOLID)return false;if(try_)say('Мембрана держит воду и пропускает нефть, но не твёрдую')}
+ else if(g.k=='hydrate'){
+  if(st==SOLID){if(try_){g.open=1;show('hydrate');shake=.25;noise(.35,.4,3500,500);tone(1500,.25,.08,'triangle',500);
+   for(let i=0;i<46;i++)parts.push({x:g.x+R(-.48,.48),y:g.y+R(-.1,.1),vx:R(-1.6,1.6)+dx,vy:R(-1,2.6)*(dy||1),r:R(.02,.075),a:R(0,6),l:R(.8,2.2),k:'ice'})}return false}
+  if(try_)say('Пробка из газового гидрата. Мягкой каплей её не пробить, нужна твёрдая')}
+ else if(g.k=='wax'){if(try_)st==LIQ?(g.melt=1,show('wax'),noise(1.1,.08,500,1400)):say('Парафиновая пробка. Её растворит только жидкая нефть')}
+ else if(g.k=='rack'&&try_)say('Ворота держит мотор. Разорвите цепь: нефть не проводит ток');
+ return true}
+function enter(){ // капля вошла в клетку
+ const{cx,cy}=G,z=zoneAt(cx,cy),o=G.st;
+ if(z==COLD&&G.st>SOLID){G.st--;tone(1900,.5,.06,'triangle',2600);tone(2500,.6,.04,'sine',3100,.08);if(G.st==SOLID)show('cold');else if(cx==12)say('Пар стал жидкостью. Выйдите и вернитесь: охладится ещё раз')}
+ if(z==HEAT&&G.st<GAS){G.st++;noise(.7,.13,900,3200);if(G.st==GAS)show('gas')}
+ if(z==FIRE){if(G.st==SOLID){show(cx==5?'fire':'flash');noise(.3,.08,1500)}else return burn()}
+ if(o!=G.st)label();
+ if(cx==6&&cy>=28)show('water');
+ if(cx==9&&cy==32){show('column');say('Колонна. Чем выше, тем холоднее. Сверните там, где кипит C₁₆H₃₄',7)}
+ if(cx==13&&cy==38&&!G.light&&G.st==GAS){G.light=true;show('crack');label();noise(.6,.12,2000,700);[523,659,784].forEach((f,i)=>tone(f,.5,.07,'sine',f,i*.09));say('Крекинг: длинная молекула распалась, получился бензин')}
+ if(CHECK.includes(cx+','+cy))mark();
+}
+function stopped(){
+ const{cx,cy}=G;
+ if(cx==6&&cy==20&&!gates[2].open){gates[2].open=1;show('volt');tone(220,.7,.12,'sawtooth',45);say('Капля вытеснила рассол, цепь разорвана. Ворота открываются');setTimeout(()=>{if(G.volt)save()},50)}
+ for(const t of TRAYS)if(cx==t[0]&&cy==t[1]&&G.st==GAS)say(`Это ${t[2]}, ${t[3]}. Нужная фракция кипит при 287 °C`);
+ if(cx==9&&cy==36&&!G.sawTray){G.sawTray=1;say('Дизель, 250–350 °C')}
+ if(cx==10&&cy==48)win()}
+function burn(){G.dead=1.25;G.lost++;G.mv=false;G.q=null;shake=.3;noise(.9,.45,2600,200);tone(130,.6,.2,'sine',40);show('fire');
+ for(let i=0;i<60;i++){const a=R(0,6.3),v=R(.2,2.6);parts.push({x:G.x+R(-.2,.2),y:G.y+R(-.2,.2),vx:v*cos(a),vy:v*sin(a)+.8,r:R(.05,.16),l:R(.4,1.2),k:'fire'})}
+ say(G.st==GAS?'Пар вспыхнул. Сквозь огонь пройдёт только твёрдая нефть':'Нефть вспыхнула. Сначала её нужно заморозить')}
+function win(){G.win=.001;flash=1.2;shake=.4;show('burn');noise(1,.5,1800,120);tone(90,.8,.3,'sine',35);[262,330,392,523,659].forEach((f,i)=>tone(f,1.8,.08,'sine',f,.35+i*.13));
+ for(let i=0;i<50;i++)parts.push({x:10+R(-.4,.4),y:48.1+R(-.2,.3),vx:R(-1.4,1.4),vy:R(-1,1.2),r:R(.06,.18),l:R(.4,1.1),k:'fire'});
+ try{localStorage.removeItem(KEY)}catch{}
+ setTimeout(()=>{if(!G.win)return;const s=round(G.time);mode='end';$('ttl').textContent='Поехали';$('txt').textContent=`Капля сгорела там, где надо: в двигателе. Время ${floor(s/60)}:${String(s%60).padStart(2,'0')}, ходов ${G.moves}, вспышек по дороге ${G.lost}.`;$('go').textContent='Ещё раз';$('card').classList.remove('off')},3600)}
+function move(dx,dy){
+ audio();if(mode=='menu')start();if(mode!='play'||G.dead||G.win)return;
+ if(G.mv){G.q=[dx,dy];return}
+ if(blocked(dx,dy,true)){const g=gateAt(G.cx,G.cy,dx,dy);if(isOpen(G.cx+dx,G.cy+dy)||!G.wall)G.wall=[dx,dy];for(const p of pts){p.vx+=dx*2.2;p.vy+=dy*2.2}if(g&&g.k=='wax'&&g.melt)G.q=[dx,dy];return}
+ if(!G.moves++)sayT=.01;G.dx=dx;G.dy=dy;G.mv=true;G.v=2;G.wall=null;tone(R(150,190),.16,.1,'sine',320)}
+function step(dt){
+ if(G.dead){G.dead-=dt;if(G.dead<=0)back();return}
+ if(!G.mv){const g=gates[1];if(g.melt&&!g.open){g.melt+=dt;if(g.melt>2.1){g.open=1;save();if(G.cx==0&&G.cy==12){G.q=null;move(0,1)}}}
+  if(G.cx==6&&G.cy>=27&&G.cy<32&&mode=='play')move(0,1);return}
+ const wet=G.cx==6&&G.cy>=26&&G.y>26.5&&G.y<31.3,vm=wet?2.6:[11,9,5.5][G.st];
+ G.v+=(vm-G.v)*min(1,dt*(wet?6:9));let left=G.v*dt;
+ while(left>0&&G.mv){
+  const tx=G.cx+G.dx,ty=G.cy+G.dy,d=abs(tx-G.x)+abs(ty-G.y);
+  if(left<d){G.x+=G.dx*left;G.y+=G.dy*left;break}
+  left-=d;G.x=G.cx=tx;G.y=G.cy=ty;enter();if(G.dead)return;
+  const bl=blocked(G.dx,G.dy,true),side=isOpen(tx+G.dy,ty+G.dx)||isOpen(tx-G.dy,ty-G.dx);
+  if(bl||side){G.mv=false;if(bl){G.wall=[G.dx,G.dy];splat()}stopped();
+   const q=G.q;G.q=null;if(q&&!G.win)move(q[0],q[1]);else if(gates[1].melt&&!gates[1].open)G.wall=[0,1]}}}
+function splat(){if(G.st==SOLID){noise(.09,.3,1400);tone(240,.1,.15,'triangle',120)}else if(G.st==LIQ){noise(.16,.22,600,200);tone(120,.14,.16,'sine',70);
+  for(let i=0;i<3;i++){const s=R(-.42,.42);trail.push({x:G.x+G.dx*.45+G.dy*s,y:G.y+G.dy*.45+G.dx*s,r:R(.018,.045),li:G.light})}if(trail.length>90)trail.splice(0,3)}else noise(.25,.06,2500,900)}
+
+/* ---------- Мягкое тело ---------- */
+function body(dt){
+ const w=G.wall,s=G.st,k=[420,150,55][s],c=[26,11,8][s],sp=s==GAS?1.45:1;let mx=0,my=0;
+ for(const p of pts){
+  let ox=p.ox*sp,oy=p.oy*sp;
+  if(w&&s==LIQ){const n=ox*w[0]+oy*w[1],t=ox*w[1]+oy*w[0];const nn=.3+n*.6-.1*(t*t)/.09,tt=t*1.28;ox=w[0]*nn+w[1]*tt;oy=w[1]*nn+w[0]*tt}
+  else if(w){ox+=w[0]*(s==SOLID?.17:.08);oy+=w[1]*(s==SOLID?.17:.08)}
+  if(G.mv&&s==LIQ){const st=min(G.v/9,1)*.22,n=ox*G.dx+oy*G.dy,t=ox*G.dy+oy*G.dx,a=n*(1+st),b=t*(1-st);ox=G.dx*a+G.dy*b;oy=G.dy*a+G.dx*b}
+  if(s!=SOLID){ox+=.022*sin(T*2.1+p.ox*17);oy+=.022*cos(T*1.7+p.oy*19)}
+  // пружина к цели; скорость цели частично передаётся, отсюда инерция
+  const tv=G.mv?G.v*(s==SOLID?1:.86):0;
+  p.vx+=((G.x+ox-p.x)*k-(p.vx-G.dx*tv)*c)*dt;p.vy+=((G.y+oy-p.y)*k-(p.vy-G.dy*tv)*c)*dt;
+  p.x+=p.vx*dt;p.y+=p.vy*dt;
+  const lim=-.07,d=sd(p.x,p.y);if(d>lim){const e=.05;let nx=sd(p.x+e,p.y)-sd(p.x-e,p.y),ny=sd(p.x,p.y+e)-sd(p.x,p.y-e);const l=hypot(nx,ny)||1;nx/=l;ny/=l;p.x-=nx*(d-lim);p.y-=ny*(d-lim);const vn=p.vx*nx+p.vy*ny;if(vn>0){p.vx-=vn*nx;p.vy-=vn*ny}}
+  for(const g of gates)if(!g.open&&(g.k=='hydrate'||g.k=='wax'||g.k=='rack')){const v=g.k!='rack',q=v?p.y-g.y:p.x-g.x,h=g.k=='wax'?.2-.1*min((g.melt||0)/2,1):.17;if(abs(q)<h&&abs(v?p.x-g.x:p.y-g.y)<.6){const u=(v?G.y>g.y:G.x>g.x)?h:-h;if(v)p.y=g.y+u;else p.x=g.x+u}}
+  mx+=p.x;my+=p.y}
+ vis.cx=mx/N;vis.cy=my/N;
+ const a=1-exp(-dt*5);vis.so=mix(vis.so,+(s==SOLID),a);vis.va=mix(vis.va,+(s==GAS),a);vis.li=mix(vis.li,+G.light,a*.6);
+ vis.al=G.dead||G.win?max(0,vis.al-dt*6):1}
+function fx(dt){
+ for(const b of beads){const dx=b.x-vis.cx,dy=b.y-vis.cy,d=hypot(dx,dy);if(d<.4&&vis.al>.5){const f=(.4-d)*60*dt/(d||1);b.vx+=dx*f*3+G.dx*(G.mv?dt*9:0);b.vy+=dy*f*3+G.dy*(G.mv?dt*9:0)}
+  b.vx*=exp(-dt*5);b.vy*=exp(-dt*5);const nx=b.x+b.vx*dt,ny=b.y+b.vy*dt;if(sd(nx,ny)<-.05){b.x=nx;b.y=ny}else b.vx=b.vy=0}
+ for(const p of parts){p.l-=dt;p.vx*=exp(-dt*1.8);p.vy*=exp(-dt*1.8);if(p.k=='ice')p.vy-=dt*1.5;if(p.k=='fire')p.vy+=dt*1.8;const nx=p.x+p.vx*dt,ny=p.y+p.vy*dt;if(sd(nx,ny)<-.03){p.x=nx;p.y=ny}else{p.vx*=-.3;p.vy*=-.3}}
+ parts=parts.filter(p=>p.l>0);
+ if(G.mv&&G.st==LIQ&&random()<dt*5){const s=R(-.4,.4);trail.push({x:G.x+G.dy*s,y:G.y+G.dx*s,r:R(.012,.03),li:G.light})}
+ if(G.cx==6&&G.y>26.5&&G.y<31.3&&random()<dt*14)parts.push({x:G.x+R(-.3,.3),y:G.y-.2,vx:R(-.2,.2),vy:R(.4,1.4),r:R(.015,.05),l:R(.4,1),k:'bub'});
+ if(gates[2].open){G.volt=min(1,G.volt+dt*2.5);if(G.volt>=1)G.rack=min(1,G.rack+dt*.8)}
+ if(G.win)G.win+=dt;flash*=exp(-dt*2.2);shake=max(0,shake-dt)}
+
+/* ---------- Рисование ---------- */
+const X=x=>(x-cam.x)*S+W/2,Y=y=>H/2-(y-cam.y)*S,near=(x,y,m=2)=>abs(x-cam.x)<W/S/2+m&&abs(y-cam.y)<H/S/2+m;
+const SERIF='"STIX Two Text",Georgia,serif',SANS='Jost,"Century Gothic",sans-serif';
+function runs(s){return[...s.matchAll(/_\{([^}]+)\}|_(\d+|[a-z])|([^_]+)/g)].map(m=>m[3]?[m[3],0]:[m[1]||m[2],1])}
+function rich(s,x,y,px,o={}){const c=g2,f=o.f||SERIF,st=o.i?'italic ':'',rs=runs(s);let w=0;for(const r of rs){c.font=st+(r[1]?px*.68:px)+'px '+f;r[2]=c.measureText(r[0]).width;w+=r[2]}
+ if(o.fit&&w>o.fit)return rich(s,x,y,px*o.fit/w,{...o,fit:0});
+ let q=x-w/2,n=0;c.textAlign='left';for(const r of rs){c.font=st+(r[1]?px*.68:px)+'px '+f;if(o.p!=null)c.globalAlpha=clamp(o.p*1.6-(q-x+w/2)/w,0,1);c.fillText(r[0],q,y+(r[1]?px*.2:0));q+=r[2]}c.globalAlpha=1}
+function line(p,w,col){const c=g2;c.beginPath();p.forEach((q,i)=>i?c.lineTo(X(q[0]),Y(q[1])):c.moveTo(X(q[0]),Y(q[1])));c.lineWidth=w*S;c.strokeStyle=col;c.stroke()}
+function box(x,y,w,h,r=0){g2.beginPath();g2.roundRect(X(x-w/2),Y(y+h/2),w*S,h*S,r*S)}
+function gear(x,y,r,n,a,dark){const c=g2;c.save();c.translate(X(x),Y(y));c.rotate(a);c.beginPath();
+ for(let i=0;i<n;i++){const s=2*PI/n,b=i*s;for(const[q,k]of[[-.32,.84],[-.17,1.08],[.17,1.08],[.32,.84]])c.lineTo(r*k*S*cos(b+q*s),r*k*S*sin(b+q*s))}c.closePath();
+ const g=c.createRadialGradient(0,0,0,0,0,r*S*1.1);dark?(g.addColorStop(0,'#3a444c'),g.addColorStop(1,'#171d23')):(g.addColorStop(0,'#8d5f35'),g.addColorStop(.7,'#c1874c'),g.addColorStop(1,'#a06a38'));
+ c.shadowColor='#0009';c.shadowBlur=S*.06;c.shadowOffsetY=S*.03;c.fillStyle=g;c.fill();c.shadowColor='transparent';c.lineWidth=S*.012;c.strokeStyle=dark?'#07090b':'#5a3717';c.stroke();
+ if(!dark){c.fillStyle='#5d3b1d';for(let i=0;i<5;i++){c.beginPath();const b=i*2*PI/5;c.arc(0,0,r*.68*S,b+.13,b+1.12);c.arc(0,0,r*.28*S,b+1,b+.25,true);c.fill()}}
+ c.fillStyle='#c79a3c';c.beginPath();c.arc(0,0,r*.16*S,0,7);c.fill();c.fillStyle='#eee';c.beginPath();c.arc(0,0,r*.06*S,0,7);c.fill();c.restore()}
+function dot(x,y,r,col){g2.fillStyle=col;g2.beginPath();g2.arc(X(x),Y(y),r*S,0,7);g2.fill()}
+function room(r){const c=g2,L=r.x-.86,Rr=r.x+.98,b=r.y-.42,h=.82,w=Rr-L,ink='#47676b';
+ c.strokeStyle='#5f7f8033';c.lineWidth=1;c.beginPath();for(let i=1;i<6;i++){c.moveTo(X(L+w*i/5),Y(b));c.lineTo(X(L+w*i/5),Y(b+h))}for(let i=1;i<4;i++){c.moveTo(X(L),Y(b+h*i/3));c.lineTo(X(Rr),Y(b+h*i/3))}c.stroke();
+ line([[L,b+h],[L,b],[Rr,b]],.014,ink);
+ c.beginPath();for(let i=0;i<=80;i++){const u=i/80;c.lineTo(X(L+u*w),Y(b+r.f(u)*h))}c.lineWidth=.028*S;c.strokeStyle='#3b5b61';c.stroke();
+ c.fillStyle=ink;c.textAlign='left';c.font=`500 ${S*.115}px ${SANS}`;c.fillText(r.t,X(L),Y(b+h+.07));
+ rich(r.xl,X(r.x+.06),Y(b-(r.xt?.24:.15)),S*.105,{f:SANS});if(r.xt)r.xt.forEach((s,i)=>rich(s,X(L+w*i/3),Y(b-.12),S*.095,{f:SANS}));
+ for(const n of r.n)rich(n[0],X(L+n[1]*w),Y(b+n[2]*h),S*.115,{f:'500 '.slice(4)+SANS});
+ if(r.dot)dot(L+r.dot[0]*w,b+r.dot[1]*h,.045,'#a63d22')}
+function circuit(){
+ const c=g2,on=1-G.volt,wire=[[5.86,20.38],[5.86,20.75],[5.7,20.92],[5.1,20.92],[4.9,21.12],[4.9,23.35],[5.1,23.55],[8.75,23.55],[8.95,23.35],[8.95,23.1]],w2=[[6.14,20.38],[6.14,20.75],[6.3,20.92],[6.72,21.2],[6.85,21.4],[6.85,22.85],[7,23],[8.55,23]];
+ c.lineJoin=c.lineCap='round';
+ for(const p of[wire,w2]){line(p,.055,'#5f7c80');line(p,.028,'#b9d0d0');if(on>.02){c.globalAlpha=on;c.shadowColor='#4fd0ff';c.shadowBlur=S*.14;line(p,.034,'#8fe4ff');c.shadowBlur=0;c.globalAlpha=1}}
+ c.fillStyle='#c8d8d8';box(4.9,22.2,.17,.5,.04);c.fill();c.fillStyle='#1e9fd6';box(4.9,22.2,.1,.32,.02);c.fill();
+ dot(6.6,23.55,.14,'#93aeb0');c.globalAlpha=on;c.shadowColor='#9beaff';c.shadowBlur=S*.4;dot(6.6,23.55,.13,'#eafcff');c.shadowBlur=0;c.globalAlpha=1;
+ // рассол замыкает контакты, пока его не вытеснит нефть
+ if(on>.02){c.globalAlpha=on*.85;c.fillStyle='#8be6f2';c.beginPath();c.ellipse(X(6),Y(20.47),.3*S,.17*S,0,0,PI);c.fill();c.globalAlpha=1}
+ for(const x of[5.86,6.14])dot(x,20.36,.05,'#d5e2e2');
+ const up=G.rack*1.08,a=G.rack*3;
+ gear(8.72,21.95,.62,16,-a*.52,false);gear(8.72,22.96,.32,9,a+.3,true);gear(7.98,21.3,.34,9,a+.1,false);
+ c.save();c.translate(0,-up*S);c.fillStyle='#b97f45';c.strokeStyle='#5a3717';c.lineWidth=.014*S;c.beginPath();c.moveTo(X(7.4),Y(20.5));c.lineTo(X(7.4),Y(19.52));c.lineTo(X(7.5),Y(19.52));
+ for(let i=0;i<5;i++){const y=19.55+i*.2;c.lineTo(X(7.5),Y(y));c.lineTo(X(7.62),Y(y+.04));c.lineTo(X(7.62),Y(y+.1));c.lineTo(X(7.5),Y(y+.14))}c.lineTo(X(7.5),Y(20.5));c.closePath();c.fill();c.stroke();c.restore()}
+function engine(){const c=g2,w=G.win?G.win*9:0,py=48.95+.22*(G.win?abs(sin(w/2)):0),cy=50.45,ax=.42*sin(w),ay=-.42*cos(w);
+ gear(10,cy,.72,18,w,false);line([[10+ax,cy+ay],[10,py]],.13,'#2b3940');line([[10+ax,cy+ay],[10,py]],.07,'#a9bcbe');dot(10+ax,cy+ay,.08,'#dfe9e9');
+ const g=c.createLinearGradient(X(9.3),0,X(10.7),0);g.addColorStop(0,'#6b7f84');g.addColorStop(.35,'#d7e3e3');g.addColorStop(1,'#66797e');c.fillStyle=g;box(10,py,1.34,.4,.05);c.fill();
+ for(const k of[.08,-.02])line([[9.34,py+k],[10.66,py+k]],.025,'#43555b');
+ line([[9.2,48.15],[9.5,48.15]],.09,'#dfe9e9');dot(9.52,48.15,.035,'#e2632b')}
+function gatesDraw(){const c=g2;for(const g of gates){if(!near(g.x,g.y))continue;
+ if(g.k=='hydrate'&&!g.open){const q=c.createLinearGradient(0,Y(g.y+.12),0,Y(g.y-.12));q.addColorStop(0,'#f4fdff');q.addColorStop(.5,'#a9cfe2');q.addColorStop(1,'#e2f5fb');c.fillStyle=q;c.beginPath();for(let i=0;i<=16;i++)c.lineTo(X(g.x-.5+i/16),Y(g.y+.1+.03*sin(i*2.7)));for(let i=16;i>=0;i--)c.lineTo(X(g.x-.5+i/16),Y(g.y-.1+.03*cos(i*2.1)));c.closePath();c.fill();c.strokeStyle='#fff';c.lineWidth=.015*S;c.stroke();for(let i=0;i<7;i++)line([[g.x-.42+i*.13,g.y-.07],[g.x-.36+i*.13+.05*sin(i*5),g.y+.08]],.012,'#ffffffb0')}
+ if(g.k=='wax'&&!g.open){const m=min((g.melt||0)/2.1,1),h=.26*(1-m*.75);c.fillStyle='#efe3bd';c.strokeStyle='#fffbe8';c.lineWidth=.018*S;c.beginPath();for(let i=0;i<=20;i++)c.lineTo(X(g.x-.5+i/20),Y(g.y+h/2+.018*sin(i*1.9)));for(let i=20;i>=0;i--)c.lineTo(X(g.x-.5+i/20),Y(g.y-h/2+m*.2*max(0,1-(abs(i-10)/6)**2)+.018*cos(i*1.3)));c.closePath();c.fill();c.stroke()}
+ if(g.k=='mesh'){for(let i=0;i<15;i++){dot(g.x-.46+i*.066,g.y,.02,'#2c444b');dot(g.x-.465+i*.066,g.y+.007,.009,'#e6f3f3')}line([[g.x-.5,g.y+.045],[g.x+.5,g.y+.045]],.01,'#2c444b');line([[g.x-.5,g.y-.045],[g.x+.5,g.y-.045]],.01,'#2c444b')}
+ if(g.k=='film'){const p=[];for(let i=0;i<=30;i++)p.push([g.x-.5+i/30,g.y+.025*sin(i*1.5)]);line(p,.06,'#f3ead2');line(p,.02,'#8c7a55')}}}
+function column(){if(!near(9,36,6))return;const c=g2;for(const y of[33,35,37,39]){for(const s of[-1,1])line([[9+s*.5,y],[9+s*.2,y]],.045,'#55747a');line([[8.86,y+.12],[9.14,y+.12]],.045,'#55747a')}
+ c.fillStyle='#d9efee';for(const[x,y,n,t]of[...TRAYS,[7.6,36,'дизель','250–350 °C']]){rich(n,X(x-(x==7.6?0:0)),Y(y+(x==7.6?.02:.62)),S*.17,{f:SANS});rich(t,X(x+(x==7.6?0:.0)),Y(y-(x==7.6?.18:-.0)-(x==7.6?0:.72)),S*.14,{f:SANS})}}
+function draw(){
+ const c=g2;c.setTransform(D,0,0,D,0,0);c.clearRect(0,0,W,H);c.lineCap=c.lineJoin='round';
+ for(const r of ROOMS)if(near(r.x,r.y))room(r);
+ column();if(near(7,21.5,3))circuit();if(near(10,49.5,3))engine();
+ for(const k in shown){const f=FORM[k];if(near(f.x,f.y)){c.fillStyle='#d8f2f1';rich(f.s,X(f.x),Y(f.y),S*.36,{i:f.i,fit:f.w*S,p:calm?1:min((T-shown[k])*.9,1.4)})}}
+ for(const t of trail)if(near(t.x,t.y,0)){dot(t.x,t.y,t.r,t.li?'#d99a2b':'#1d1512');dot(t.x-t.r*.3,t.y+t.r*.35,t.r*.28,'#ffffffa0')}
+ gatesDraw();
+ if(near(13,38.5))for(const b of beads){dot(b.x,b.y,b.r,b.c<.3?'#8d1c31':b.c<.7?'#b92b43':'#d24a5c');dot(b.x-.008,b.y+.01,b.r*.3,'#ffd9dd')}
+ if(vis.al>.3&&vis.va<.6){c.globalAlpha=.3*vis.al*(1-vis.va);c.fillStyle='#17323a';for(const k of[1.18,1.06,.94]){c.beginPath();c.ellipse(X(vis.cx+.03),Y(vis.cy-.07),.3*k*S,.3*k*S,0,0,7);c.globalAlpha=.1*vis.al*(1-vis.va);c.fill()}c.globalAlpha=1}
+ for(const p of parts){if(p.k=='ice'){c.save();c.translate(X(p.x),Y(p.y));c.rotate(p.a+p.l*2);c.globalAlpha=min(1,p.l*2);c.fillStyle='#d9f0f8';c.strokeStyle='#fff';c.lineWidth=1;c.beginPath();const r=p.r*S;c.moveTo(-r,-r*.5);c.lineTo(r*.7,-r);c.lineTo(r,r*.6);c.lineTo(-r*.5,r);c.closePath();c.fill();c.stroke();c.restore()}
+  else if(p.k=='fire'){c.globalAlpha=min(1,p.l*1.6)*.8;dot(p.x,p.y,p.r*min(1,p.l*1.5),p.l>.6?'#ffe08a':p.l>.3?'#f58a2c':'#8a3a1c')}
+  else{c.globalAlpha=min(1,p.l*3);c.strokeStyle='#e8fbff';c.lineWidth=1.3;c.beginPath();c.arc(X(p.x),Y(p.y),p.r*S,0,7);c.stroke()}c.globalAlpha=1}
+ if(!glOK)return;
+ let{gl,u,q,cv}=A;gl.viewport(0,0,cv.width,cv.height);gl.uniform2f(u.res,cv.width,cv.height);gl.uniform2f(u.cam,cam.x,cam.y);gl.uniform1f(u.S,S*q);gl.uniform1f(u.t,calm?0:T%600);gl.uniform1f(u.flash,flash);gl.drawArrays(gl.TRIANGLES,0,3);
+ ({gl,u,cv}=B);const w=cv.width,h=cv.height;gl.viewport(0,0,w,h);gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);if(vis.al<=0)return;
+ let x0=99,x1=-99,y0=99,y1=-99;pts.forEach((p,i)=>{buf[2*i]=p.x;buf[2*i+1]=p.y;x0=min(x0,p.x);x1=max(x1,p.x);y0=min(y0,p.y);y1=max(y1,p.y)});
+ const m=.4,k=S*D,sx=(x0-m-cam.x)*k+w/2,sy=(y0-m-cam.y)*k+h/2;gl.enable(gl.SCISSOR_TEST);gl.scissor(sx,sy,(x1-x0+2*m)*k,(y1-y0+2*m)*k);
+ gl.uniform2fv(u.P,buf);gl.uniform2f(u.res,w,h);gl.uniform2f(u.cam,cam.x,cam.y);gl.uniform1f(u.S,k);gl.uniform1f(u.t,T%600);gl.uniform2f(u.C,vis.cx,vis.cy);gl.uniform1f(u.so,vis.so);gl.uniform1f(u.va,vis.va);gl.uniform1f(u.li,vis.li);gl.uniform1f(u.al,vis.al);gl.drawArrays(gl.TRIANGLES,0,3)}
+const buf=new Float32Array(N*2);
+
+/* ---------- Цикл и ввод ---------- */
+let last=0;
+function frame(n){
+ const dt=min((n-last)/1000||0,.05);last=n;T+=dt;
+ if(mode=='play'&&!G.win)G.time+=dt;
+ if(sayT>0&&(sayT-=dt)<=0)$('say').classList.add('off');
+ for(let i=0;i<4;i++){if(mode=='play')step(dt/4);body(dt/4)}
+ fx(dt);
+ let tx=G.x,ty=G.y+(mode=='menu'?2:.75);
+ if(G.y>19&&G.y<21&&G.cx==6){tx=6.6;ty+=.7}if(G.win){tx=10;ty=49.2}
+ for(const k in shown){const f=FORM[k];if(T-shown[k]<3.5&&abs(f.y-G.y)<3)tx=mix(tx,f.x,.35)}
+ const a=1-exp(-dt*3.6);cam.x+=(tx-cam.x)*a;cam.y+=(ty-cam.y)*a;
+ const ox=cam.x,oy=cam.y;if(shake&&!calm){cam.x+=R(-1,1)*shake*.12;cam.y+=R(-1,1)*shake*.12}
+ draw();cam.x=ox;cam.y=oy;requestAnimationFrame(frame)}
+function start(){audio();$('card').classList.add('off');if(mode=='end')restart();mode='play';$('go').blur();if(!G.moves)say('Смахните вверх или нажмите ↑',6)}
+function restart(){fresh();cam.x=0;cam.y=.8;label();mark();$('say').classList.add('off')}
+$('go').onclick=start;
+$('again').onclick=()=>{restart();$('card').classList.add('off');mode='play';audio();$('again').blur();say('Смахните вверх или нажмите ↑',6)};
+$('snd').onclick=()=>{sound=!sound;audio();if(out)out.gain.value=sound?.5:0;$('snd').textContent='Звук: '+(sound?'да':'нет');$('snd').setAttribute('aria-pressed',sound);$('snd').blur()};
+const K={ArrowUp:[0,1],KeyW:[0,1],ArrowDown:[0,-1],KeyS:[0,-1],ArrowLeft:[-1,0],KeyA:[-1,0],ArrowRight:[1,0],KeyD:[1,0]};
+addEventListener('keydown',e=>{const k=K[e.code];if(k&&!e.metaKey&&!e.ctrlKey){e.preventDefault();if(!e.repeat)move(...k)}});
+let pd=null;const el=$('game');
+el.addEventListener('pointerdown',e=>{pd=[e.clientX,e.clientY];try{el.setPointerCapture(e.pointerId)}catch{}audio()});
+el.addEventListener('pointermove',e=>{if(!pd)return;const x=e.clientX-pd[0],y=e.clientY-pd[1];if(max(abs(x),abs(y))<26)return;pd=null;abs(x)>abs(y)?move(Math.sign(x),0):move(0,-Math.sign(y))});
+for(const n of['pointerup','pointercancel'])el.addEventListener(n,()=>pd=null);
+fresh();
+if(load()){$('txt').textContent='Капля ждёт там, где вы её оставили. Смахивайте или жмите стрелки.';$('go').textContent='Продолжить';cam.x=G.x;cam.y=G.y+1.5}
+label();if(!glOK)say('Для этой игры нужен WebGL 2. Обновите браузер или включите аппаратное ускорение',999);
+window.oil={get s(){return{x:G.cx,y:G.cy,mv:G.mv,st:G.st,dead:G.dead>0,win:G.win>0,light:G.light,rack:G.rack,mode}}};
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
